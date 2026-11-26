@@ -47,6 +47,14 @@ By default, the database sync only runs once each day. To force a second sync on
 python -m kaltura_backup --config config.ini --db-sync --force-db-sync
 ```
 
+To calculate and store hashes for downloaded videos that are missing an `MD5Hash` in MySQL, use:
+
+```bat
+python -m kaltura_backup --config config.ini --backfill-missing-md5
+```
+
+This command uses existing files under the configured backup directory and does not connect to Kaltura. Entries without an identifiable local video file are reported as skipped.
+
 The MySQL sync is optional. If the `[mysql]` section is absent, the backup workflow still runs locally without database syncing.
 
 When MySQL is configured, the normal backup workflow uses `kaltura_entries` as its entry selection source. It backs up only rows where `Type = 1` and `IsDeleted = 0`, and fetches those selected entry IDs from Kaltura. Other entry types and deleted rows are ignored. Without MySQL configuration, the workflow retains API-wide entry discovery.
@@ -76,6 +84,7 @@ The relevant timestamp-related columns are:
 
 - `CreatedAt` and `UpdatedAt` for raw UNIX epoch values
 - `CreatedAtHR` and `UpdatedAtHR` for converted human-readable timestamps
+- `MD5Hash` for the MD5 checksum of each downloaded video file
 - `EntryUpdated` for the last sync day used to determine stale entries
 
 This is the schema used by the app when the sync is enabled:
@@ -104,6 +113,7 @@ CREATE TABLE IF NOT EXISTS kaltura_entries (
    Duration INT NULL,
    Width INT NULL,
    Height INT NULL,
+   MD5Hash VARCHAR(32) NULL,
    EntryUpdated VARCHAR(20) NULL,
    IsDeleted TINYINT(1) NOT NULL DEFAULT 0,
    IsDeletedDate VARCHAR(20) NULL,
@@ -111,7 +121,7 @@ CREATE TABLE IF NOT EXISTS kaltura_entries (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
-If you are upgrading an existing database, confirm those columns exist before relying on the stale-entry checks. The app will create the table on first run when the table does not exist, but it does not automatically add missing columns to an already-created table.
+The app adds `MD5Hash` and the human-readable timestamp columns to an existing `kaltura_entries` table when it checks the schema. The MD5 value is written after a video file is successfully downloaded; other media types are not hashed.
 
 During import, every XML leaf tag is also mapped to a safe MySQL column name. Known Kaltura tags use the existing typed columns; previously unknown tags are added as nullable `LONGTEXT` columns automatically. The `<id>` tag is mapped to `EntryId` and is not duplicated as an `ID` column. Existing databases are migrated by removing the obsolete `ID` column when the schema is checked.
 

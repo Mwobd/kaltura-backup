@@ -8,6 +8,7 @@ for the backup workflow.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import re
 import signal
@@ -197,6 +198,7 @@ class BackupManager:
         dry_run: bool = False,
         database_entry_ids: list[str] | None = None,
         database_entry_updated_at: dict[str, int | None] | None = None,
+        database_manager: Any | None = None,
     ) -> None:
         self._configuration = configuration
         self._state_manager = state_manager
@@ -205,6 +207,7 @@ class BackupManager:
         self._dry_run = dry_run
         self._database_entry_ids = database_entry_ids
         self._database_entry_updated_at = database_entry_updated_at
+        self._database_manager = database_manager
         self._stop_requested = False
         self._stop_event = threading.Event()
         self._statistics_lock = threading.Lock()
@@ -461,7 +464,14 @@ class BackupManager:
             if not media_skipped:
                 if not media_url:
                     raise RetryableError(f"No source media URL available for entry {entry.entry_id}")
-                downloaded_bytes = self._download_media_from_url(entry, backup_dir, media_url)
+                downloaded_bytes, md5_hash = self._download_media_from_url(entry, backup_dir, media_url)
+                if md5_hash is not None and self._database_manager is not None:
+                    try:
+                        self._database_manager.update_entry_md5_hash(entry.entry_id, md5_hash)
+                    except Exception as exc:
+                        raise PermanentError(
+                            f"Failed to store media MD5 hash for {entry.entry_id}: {exc}"
+                        ) from exc
                 with self._statistics_lock:
                     self._run_bytes_downloaded += downloaded_bytes
                     self._state_manager.increment_statistic("bytes_downloaded", downloaded_bytes)
@@ -862,9 +872,12 @@ class BackupManager:
             return None
         return url
 
-    def _download_media_from_url(self, entry: BackupEntry, backup_dir: Any, media_url: str) -> int:
+    def _download_media_from_url(
+        self, entry: BackupEntry, backup_dir: Any, media_url: str
+    ) -> tuple[int, str | None]:
         file_path = self._media_file_path(backup_dir, entry)
         temporary_path = file_path.with_name(f".{file_path.name}.part")
+        md5 = hashlib.md5(usedforsecurity=False) if "video" in entry.media_type.lower() else None
         try:
             with requests.get(media_url, stream=True, timeout=30) as response:
                 response.raise_for_status()
@@ -882,6 +895,8 @@ class BackupManager:
                             prefix.extend(chunk[: 512 - len(prefix)])
                         media_file.write(chunk)
                         byte_count += len(chunk)
+                        if md5 is not None:
+                            md5.update(chunk)
 
                 content_type = (response.headers.get("Content-Type") or "").lower()
                 if byte_count == 0 or _is_error_media_payload(bytes(prefix), content_type):
@@ -891,7 +906,7 @@ class BackupManager:
                     )
 
             temporary_path.replace(file_path)
-            return byte_count
+            return byte_count, md5.hexdigest() if md5 is not None else None
         except RetryableError:
             temporary_path.unlink(missing_ok=True)
             raise

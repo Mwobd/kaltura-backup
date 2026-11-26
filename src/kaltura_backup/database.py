@@ -41,6 +41,7 @@ class DatabaseManager:
         "duration": "Duration",
         "width": "Width",
         "height": "Height",
+        "md5hash": "MD5Hash",
     }
 
     _MANAGED_COLUMNS = {
@@ -51,6 +52,7 @@ class DatabaseManager:
         "IsDeleted",
         "IsDeletedDate",
         "RawXml",
+        "MD5Hash",
     }
 
     _FIXED_COLUMNS = {
@@ -115,6 +117,7 @@ class DatabaseManager:
                     Duration INT NULL,
                     Width INT NULL,
                     Height INT NULL,
+                    MD5Hash VARCHAR(32) NULL,
                     EntryUpdated VARCHAR(20) NULL,
                     IsDeleted TINYINT(1) NOT NULL DEFAULT 0,
                     IsDeletedDate VARCHAR(20) NULL,
@@ -183,6 +186,7 @@ class DatabaseManager:
             required_columns = {
                 "CreatedAtHR": "VARCHAR(50) NULL",
                 "UpdatedAtHR": "VARCHAR(50) NULL",
+                "MD5Hash": "VARCHAR(32) NULL",
             }
             for column, definition in required_columns.items():
                 if column.lower() not in columns:
@@ -510,6 +514,36 @@ class DatabaseManager:
     def get_backup_entry_ids(self) -> list[str]:
         """Return active media entry IDs selected for the main backup run."""
         return list(self.get_backup_entry_updated_at())
+
+    def update_entry_md5_hash(self, entry_id: str, md5_hash: str) -> None:
+        """Store the checksum for a downloaded entry's media file."""
+        connection = self.connect()
+        cursor = connection.cursor()
+        try:
+            cursor.execute(
+                "UPDATE kaltura_entries SET MD5Hash = %s WHERE EntryId = %s",
+                (md5_hash, entry_id),
+            )
+        finally:
+            cursor.close()
+            connection.close()
+
+    def get_entries_missing_md5_hash(self) -> list[str]:
+        """Return active video entries that do not yet have a media checksum."""
+        connection = self.connect()
+        cursor = connection.cursor(dictionary=True)
+        try:
+            cursor.execute(
+                "SELECT EntryId FROM kaltura_entries "
+                "WHERE MediaType = %s AND IsDeleted = 0 "
+                "AND (MD5Hash IS NULL OR MD5Hash = '') ORDER BY EntryId",
+                (1,),
+            )
+            rows = cursor.fetchall()
+            return [str(row["EntryId"]) for row in rows if row.get("EntryId")]
+        finally:
+            cursor.close()
+            connection.close()
 
     def get_backup_entry_updated_at(self) -> dict[str, int | None]:
         """Return active Type=1 entry IDs and their database UpdatedAt epochs."""

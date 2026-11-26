@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 import sys
 
@@ -46,6 +47,19 @@ def test_build_parser_accepts_retry_failed_argument() -> None:
     args = parser.parse_args(["--retry-failed"])
 
     assert args.retry_failed is True
+
+
+def test_build_parser_accepts_missing_md5_backfill_argument() -> None:
+    args = build_parser().parse_args(["--backfill-missing-md5"])
+
+    assert args.backfill_missing_md5 is True
+
+
+def test_md5_backfill_cannot_be_combined_with_dry_run(capsys) -> None:
+    exit_code = main(["--dry-run", "--backfill-missing-md5"])
+
+    assert exit_code == 2
+    assert "cannot be combined" in capsys.readouterr().err
 
 
 def test_build_parser_supports_version_argument(capsys) -> None:
@@ -161,3 +175,71 @@ def test_database_sync_connects_and_disconnects_client(tmp_path: Path, monkeypat
     assert exit_code == 0
     assert client.events == ["connect", "disconnect"]
     assert "Database sync completed." in capsys.readouterr().out
+
+
+def test_main_backfills_missing_video_md5_hashes(tmp_path: Path, monkeypatch, capsys) -> None:
+    config_path = tmp_path / "config.ini"
+    backup_dir = tmp_path / "backups"
+    media_dir = backup_dir / "entry-1"
+    media_dir.mkdir(parents=True)
+    media_bytes = b"existing-video-content"
+    (media_dir / "capture.webm").write_bytes(media_bytes)
+    config_path.write_text(
+        "[Connection]\nPartnerId = 123\nAdminSecret = secret\nServiceUrl = https://example.invalid\n"
+        f"[Paths]\nBackupDir = {backup_dir.as_posix()}\nCsvDir = csv\nLogDir = logs\n"
+        "ReportDir = reports\nStateFile = state.json\n"
+        "[Download]\nWorkers = 1\nRetryCount = 0\nRetryDelaySeconds = 1\nTimeout = 5\n"
+        "SkipOlderThanHours = 1\nResumeDownloads = false\nVerifyChecksum = false\n"
+        "[Export]\nSaveMetadata = false\nSaveApiResponses = false\nSaveCaptions = false\n"
+        "SaveThumbnails = false\nSaveAttachments = false\n"
+        "[metadata_profiles]\n"
+        "[Logging]\nLevel = INFO\nKeepLogs = 1\n"
+        "[mysql]\nhost = localhost\ndatabase = backup\nuser = user\npassword = pass\n",
+        encoding="utf-8",
+    )
+    updated = []
+
+    class Database:
+        def __init__(self, configuration, logger) -> None:
+            pass
+
+        def ensure_schema(self) -> None:
+            pass
+
+        def get_entries_missing_md5_hash(self) -> list[str]:
+            return ["entry-1", "entry-without-file"]
+
+        def update_entry_md5_hash(self, entry_id: str, md5_hash: str) -> None:
+            updated.append((entry_id, md5_hash))
+
+    class Logger:
+        def set_level(self, _level) -> None:
+            pass
+
+        def info(self, *_args) -> None:
+            pass
+
+        def warning(self, *_args) -> None:
+            pass
+
+        def error(self, *_args) -> None:
+            pass
+
+        def exception(self, *_args) -> None:
+            pass
+
+    monkeypatch.setattr("kaltura_backup.cli.DatabaseManager", Database)
+    monkeypatch.setattr("kaltura_backup.cli.initialize_logger", lambda _configuration: Logger())
+
+    exit_code = main(
+        ["--config", str(config_path), "--backfill-missing-md5"],
+        client_manager_factory=lambda *_args: (_ for _ in ()).throw(
+            AssertionError("Backfill must not connect to Kaltura")
+        ),
+    )
+
+    assert exit_code == 0
+    assert updated == [
+        ("entry-1", hashlib.md5(media_bytes, usedforsecurity=False).hexdigest())
+    ]
+    assert "1 updated, 1 skipped" in capsys.readouterr().out

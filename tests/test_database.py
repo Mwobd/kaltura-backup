@@ -197,6 +197,84 @@ def test_schema_migration_adds_human_readable_timestamp_columns(monkeypatch) -> 
 
     assert any("ADD COLUMN `CreatedAtHR` VARCHAR(50) NULL" in statement for statement in connection.cursor_instance.statements)
     assert any("ADD COLUMN `UpdatedAtHR` VARCHAR(50) NULL" in statement for statement in connection.cursor_instance.statements)
+    assert any("ADD COLUMN `MD5Hash` VARCHAR(32) NULL" in statement for statement in connection.cursor_instance.statements)
+
+
+def test_update_entry_md5_hash_targets_entry_id(monkeypatch) -> None:
+    manager = object.__new__(DatabaseManager)
+    manager._logger = None
+
+    class Cursor:
+        statement = ""
+        parameters = None
+
+        def execute(self, statement, parameters):
+            self.statement = statement
+            self.parameters = parameters
+
+        def close(self):
+            return None
+
+    class Connection:
+        def __init__(self) -> None:
+            self.cursor_instance = Cursor()
+
+        def cursor(self):
+            return self.cursor_instance
+
+        def close(self):
+            return None
+
+    connection = Connection()
+    monkeypatch.setattr(manager, "connect", lambda: connection)
+
+    manager.update_entry_md5_hash("entry-123", "d41d8cd98f00b204e9800998ecf8427e")
+
+    assert connection.cursor_instance.statement == (
+        "UPDATE kaltura_entries SET MD5Hash = %s WHERE EntryId = %s"
+    )
+    assert connection.cursor_instance.parameters == (
+        "d41d8cd98f00b204e9800998ecf8427e",
+        "entry-123",
+    )
+
+
+def test_get_entries_missing_md5_hash_selects_active_video_entries(monkeypatch) -> None:
+    manager = object.__new__(DatabaseManager)
+    manager._logger = None
+
+    class Cursor:
+        statement = ""
+        parameters = None
+
+        def execute(self, statement, parameters):
+            self.statement = statement
+            self.parameters = parameters
+
+        def fetchall(self):
+            return [{"EntryId": "entry-123"}, {"EntryId": None}]
+
+        def close(self):
+            return None
+
+    class Connection:
+        def __init__(self) -> None:
+            self.cursor_instance = Cursor()
+
+        def cursor(self, dictionary=False):
+            return self.cursor_instance
+
+        def close(self):
+            return None
+
+    connection = Connection()
+    monkeypatch.setattr(manager, "connect", lambda: connection)
+
+    assert manager.get_entries_missing_md5_hash() == ["entry-123"]
+    assert "MediaType = %s" in connection.cursor_instance.statement
+    assert "IsDeleted = 0" in connection.cursor_instance.statement
+    assert "MD5Hash IS NULL OR MD5Hash = ''" in connection.cursor_instance.statement
+    assert connection.cursor_instance.parameters == (1,)
 
 
 def test_get_backup_entry_ids_selects_active_type_one_rows(monkeypatch) -> None:

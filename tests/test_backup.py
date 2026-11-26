@@ -1,4 +1,6 @@
 import csv
+import hashlib
+from dataclasses import replace
 from pathlib import Path
 import sys
 from datetime import UTC, datetime, timedelta
@@ -719,6 +721,51 @@ def test_image_entry_downloads_from_direct_entry_url(tmp_path: Path, monkeypatch
     assert requested_urls == ["https://cdn.example/image-entry.png"]
     assert image_path.read_bytes().startswith(b"\x89PNG")
     assert entry.downloads.media is True
+
+
+def test_downloaded_video_md5_is_stored_in_database(tmp_path: Path, monkeypatch) -> None:
+    configuration = _make_configuration(tmp_path)
+    configuration = replace(
+        configuration,
+        export=replace(configuration.export, save_metadata=False),
+    )
+    media_bytes = b"video-content" * 200
+    stored_hashes = []
+
+    class Client(DummyClientManager):
+        def get_entry_media_url(self, _entry_id: str) -> str:
+            return "https://cdn.example/video.mp4"
+
+    class Response:
+        headers = {"Content-Type": "video/mp4"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, chunk_size: int):
+            return iter([media_bytes])
+
+    monkeypatch.setattr(backup_module.requests, "get", lambda *args, **kwargs: Response())
+    manager = BackupManager(
+        configuration=configuration,
+        state_manager=StateManager(configuration),
+        client_manager=Client(),
+        logger=initialize_logger(configuration),
+        database_manager=SimpleNamespace(
+            update_entry_md5_hash=lambda entry_id, digest: stored_hashes.append((entry_id, digest))
+        ),
+    )
+    entry = BackupEntry("video-entry", "Video", updated_at=2_000_000_000, created_at=1, media_type="video")
+
+    manager._download_entry(entry, {})
+
+    assert stored_hashes == [("video-entry", hashlib.md5(media_bytes).hexdigest())]
 
 
 def test_image_without_direct_url_is_skipped_without_retrying(tmp_path: Path) -> None:
