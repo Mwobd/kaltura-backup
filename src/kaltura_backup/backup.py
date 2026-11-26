@@ -314,6 +314,11 @@ class BackupManager:
     def _process_entry(self, entry: BackupEntry) -> BackupEntry:
         """Process one entry and update the persistent state."""
 
+        previous = self._state_manager.get(entry.entry_id)
+        if previous is not None and previous.downloads.attachments:
+            entry.downloads.attachments = True
+            entry.downloads.attachments_completed = previous.downloads.attachments_completed
+
         self._logger.info(EventId.ENTRY_STARTED, f"Processing entry {entry.entry_id}")
         entry.start()
         self._state_manager.add(entry)
@@ -689,11 +694,16 @@ class BackupManager:
 
         if self._configuration.export.save_attachments:
             self._record_artifact(entry.entry_id, "Attachments")
-            if self._entry_artifact_is_stale_safe(entry) and self._attachment_file_exists(backup_dir):
+            if (
+                entry.downloads.attachments
+                and self._entry_artifact_is_stale_safe(entry)
+                and self._attachment_file_exists(backup_dir)
+            ):
                 self._record_artifact(entry.entry_id, "Attachments", "skipped")
                 entry.downloads.mark_completed(ArtifactType.ATTACHMENTS)
                 self._logger.info(EventId.ENTRY_SKIPPED, f"Skipping unchanged attachments for old entry {entry.entry_id}")
             else:
+                attachments_listed = True
                 try:
                     atts = self._client_manager.list_attachment_assets(entry.entry_id)
                 except Exception as exc:
@@ -702,6 +712,7 @@ class BackupManager:
                         f"Could not list attachments for entry {entry.entry_id}: {exc}",
                     )
                     atts = []
+                    attachments_listed = False
 
                 att_written = False
                 for att in atts:
@@ -753,6 +764,9 @@ class BackupManager:
                     entry.downloads.mark_completed(ArtifactType.ATTACHMENTS)
                     self._state_manager.increment_statistic("attachments_downloaded")
                     self._record_artifact(entry.entry_id, "Attachments", "downloaded")
+                elif attachments_listed and not atts:
+                    entry.downloads.mark_completed(ArtifactType.ATTACHMENTS)
+                    self._record_artifact(entry.entry_id, "Attachments", "skipped")
                 else:
                     self._record_artifact(entry.entry_id, "Attachments", "skipped")
 
@@ -967,7 +981,15 @@ class BackupManager:
             return False
 
         existing = self._state_manager.get(entry.entry_id)
-        return existing is not None and existing.status is not None and existing.status is not BackupStatus.PROCESSING and existing.status is not BackupStatus.FAILED
+        if (
+            existing is None
+            or existing.status is None
+            or existing.status in {BackupStatus.PROCESSING, BackupStatus.FAILED}
+        ):
+            return False
+        if self._configuration.export.save_attachments and not existing.downloads.attachments:
+            return False
+        return True
 
     def _write_report(self, entries: list[BackupEntry]) -> None:
         report_dir = self._configuration.paths.report_dir

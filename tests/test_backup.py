@@ -474,6 +474,67 @@ def test_attachment_download_uses_kaltura_filename_and_extension(tmp_path: Path,
     assert attachment_path.read_bytes() == Response.content
 
 
+def test_resume_downloads_attachments_missing_from_completed_entry(tmp_path: Path, monkeypatch) -> None:
+    base_configuration = _make_configuration(tmp_path)
+    configuration = Configuration(
+        connection=base_configuration.connection,
+        paths=base_configuration.paths,
+        download=DownloadConfig(
+            workers=base_configuration.download.workers,
+            retry_count=base_configuration.download.retry_count,
+            retry_delay_seconds=base_configuration.download.retry_delay_seconds,
+            timeout=base_configuration.download.timeout,
+            skip_older_than_hours=base_configuration.download.skip_older_than_hours,
+            resume_downloads=True,
+            verify_checksum=base_configuration.download.verify_checksum,
+        ),
+        export=ExportConfig(
+            save_metadata=False,
+            save_api_responses=False,
+            save_captions=False,
+            save_thumbnails=False,
+            save_attachments=True,
+        ),
+        metadata=base_configuration.metadata,
+        logging=base_configuration.logging,
+    )
+
+    class AttachmentClient(DummyClientManager):
+        def list_attachment_assets(self, _entry_id):
+            return [SimpleNamespace(id="attachment-1", filename="slides.pptx", fileExt="pptx")]
+
+        def get_attachment_url(self, _attachment_id):
+            return "https://cdn.example/asset/download"
+
+    class Response:
+        content = b"presentation-bytes"
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(backup_module.requests, "get", lambda *_args, **_kwargs: Response())
+    state_manager = StateManager(configuration)
+    entry = BackupEntry("entry-attachments", "demo", updated_at=1, created_at=1)
+    entry.complete()
+    state_manager.add(entry)
+
+    backup_dir = configuration.paths.backup_dir / entry.entry_id
+    backup_dir.mkdir(parents=True)
+    (backup_dir / "custom_media.mp4").write_bytes(b"existing-media" * 200)
+
+    manager = BackupManager(
+        configuration=configuration,
+        state_manager=state_manager,
+        client_manager=AttachmentClient(),
+        logger=initialize_logger(configuration),
+    )
+
+    processed = manager.run([entry])
+
+    assert processed[0].downloads.attachments is True
+    assert (backup_dir / "slides.pptx").read_bytes() == Response.content
+
+
 def test_timeline_slide_images_are_saved_separately(tmp_path: Path, monkeypatch) -> None:
     configuration = _make_configuration(tmp_path)
     configuration = Configuration(

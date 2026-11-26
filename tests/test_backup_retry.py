@@ -17,6 +17,7 @@ from kaltura_backup.models import BackupEntry, BackupStatus
 from kaltura_backup.state import StateManager
 from kaltura_backup.logging_utils import initialize_logger
 from kaltura_backup.exceptions import EntryNotFoundError, RetryableError
+from kaltura_backup.client import KalturaClientManager
 
 
 class FlakyClientManager:
@@ -127,3 +128,15 @@ def test_backup_manager_skips_deleted_entries_without_retry(tmp_path: Path) -> N
     assert processed[0].status is BackupStatus.SKIPPED
     assert client_manager.calls == 1
     assert state_manager.statistics.entries_failed == 0
+
+
+def test_kaltura_entry_id_not_found_exception_is_treated_as_deleted() -> None:
+    manager = object.__new__(KalturaClientManager)
+    manager._logger = None
+
+    try:
+        KalturaClientManager._translate_exception(manager, Exception("ENTRY_ID_NOT_FOUND: missing entry"))
+    except EntryNotFoundError:
+        return
+
+    raise AssertionError("ENTRY_ID_NOT_FOUND should resolve to EntryNotFoundError")

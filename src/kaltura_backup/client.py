@@ -1235,11 +1235,12 @@ class KalturaClientManager:
 
         message = str(exception).lower()
 
-        self._logger.exception(
-            EventId.API_ERROR,
-            "Kaltura API exception",
-            exception,
-        )
+        if self._logger is not None:
+            self._logger.exception(
+                EventId.API_ERROR,
+                "Kaltura API exception",
+                exception,
+            )
 
         if "invalid_ks" in message:
             raise SessionExpiredError(
@@ -1247,10 +1248,12 @@ class KalturaClientManager:
             ) from exception
 
         if (
-            "not found" in message
+            "entry_id_not_found" in message
+            or "entry id not found" in message
+            or "entry not found" in message
             or "does not exist" in message
             or "object is missing" in message
-            or "entry id" in message and "not found" in message
+            or ("not found" in message and ("entry" in message or "baseentry" in message or "entry_id" in message))
         ):
             raise EntryNotFoundError(
                 str(exception)
