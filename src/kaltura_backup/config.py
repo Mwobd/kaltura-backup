@@ -58,6 +58,7 @@ SaveApiResponses = true
 SaveCaptions = false
 SaveThumbnails = false
 SaveAttachments = false
+SaveXmlResponses = false
 
 [mysql]
 host = localhost
@@ -133,6 +134,7 @@ class ExportConfig:
     save_captions: bool
     save_thumbnails: bool
     save_attachments: bool
+    save_xml_responses: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,6 +473,11 @@ class ConfigLoader:
             save_attachments=self._parser.getboolean(
                 section,
                 "SaveAttachments",
+            ),
+            save_xml_responses=self._parser.getboolean(
+                section,
+                "SaveXmlResponses",
+                fallback=False,
             ),
         )
 

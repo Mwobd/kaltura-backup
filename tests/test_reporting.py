@@ -1,6 +1,7 @@
 from pathlib import Path
 from datetime import UTC, datetime, timedelta
 import json
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -83,10 +84,11 @@ def test_backup_manager_writes_detailed_report(tmp_path: Path) -> None:
     entry = BackupEntry(entry_id="entry-9", name="demo", updated_at=1, created_at=1)
     manager.run([entry])
 
-    report_path = configuration.paths.report_dir / "backup_report.json"
-    assert report_path.exists()
+    report_files = list(configuration.paths.report_dir.glob("backup_report_????????.json"))
+    assert len(report_files) == 1
+    assert re.fullmatch(r"backup_report_\d{8}\.json", report_files[0].name)
 
-    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    payload = json.loads(report_files[0].read_text(encoding="utf-8"))
     assert payload["count"] == 1
     assert payload["completed"] == 1
     assert payload["failed"] == 0

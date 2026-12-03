@@ -359,21 +359,23 @@ def test_kaltura_sdk_logger_forwards_messages_to_debug_logger() -> None:
     assert logger.debug_messages[0][1] == "Kaltura SDK: request retrying in 5 seconds"
 
 
-def test_raw_xml_response_is_saved_with_request_name(tmp_path: Path) -> None:
+def test_raw_xml_response_is_dispatched_without_writing_global_file(tmp_path: Path) -> None:
     configuration = _make_configuration(tmp_path)
     manager = KalturaClientManager(configuration, _NullLogger())
-    client = SimpleNamespace()
+    responses = []
+    manager.set_xml_response_handler(lambda request_name, payload: responses.append((request_name, payload)))
 
-    manager._save_xml_response("baseEntry_list", b"<response><result /></response>")
+    manager._handle_xml_response("baseEntry_list", b"<response><result /></response>")
 
-    files = list(configuration.paths.xml_dir.glob("baseEntry_list_*.xml"))
-    assert len(files) == 1
-    assert files[0].read_bytes() == b"<response><result /></response>"
+    assert responses == [("baseEntry_list", b"<response><result /></response>")]
+    assert list(configuration.paths.xml_dir.glob("*.xml")) == []
 
 
 def test_xml_capture_wraps_sdk_http_boundary(tmp_path: Path) -> None:
     configuration = _make_configuration(tmp_path)
     manager = KalturaClientManager(configuration, _NullLogger())
+    responses = []
+    manager.set_xml_response_handler(lambda request_name, payload: responses.append((request_name, payload)))
 
     class Client:
         def doHttpRequest(self, url, params=None, files=None):
@@ -383,5 +385,5 @@ def test_xml_capture_wraps_sdk_http_boundary(tmp_path: Path) -> None:
     manager._install_xml_capture(client)
 
     assert client.doHttpRequest("https://example.invalid/api_v3/service/baseEntry/action/list")
-    files = list(configuration.paths.xml_dir.glob("baseEntry_list_*.xml"))
-    assert len(files) == 1
+    assert responses == [("baseEntry_list", b"<response><result /></response>")]
+    assert list(configuration.paths.xml_dir.glob("*.xml")) == []

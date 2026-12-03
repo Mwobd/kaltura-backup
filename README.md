@@ -59,7 +59,7 @@ The MySQL sync is optional. If the `[mysql]` section is absent, the backup workf
 
 When MySQL is configured, the normal backup workflow uses `kaltura_entries` as its entry selection source. It backs up only rows where `Type = 1` and `IsDeleted = 0`, and fetches those selected entry IDs from Kaltura. Other entry types and deleted rows are ignored. Without MySQL configuration, the workflow retains API-wide entry discovery.
 
-Database sync progress is written to the console and to `logs/kaltura_backup.log`. The log records the MySQL connection target, schema checks, daily-sync skips, Kaltura entry counts, progress while entries are stored, and completion. The configured `[Download] Timeout` value is also applied to Kaltura SDK API requests. If the sync fails or the API does not respond before that timeout, the CLI prints the error and writes the full traceback to the log file. A sync run that appears to repeat API requests should be stopped and its log checked; the sync uses the Kaltura client's all-pages method once and then processes the returned entries.
+Database sync progress is written to the console and to `logs/kaltura_backup_YYYYMMDD.log`. The log records the MySQL connection target, schema checks, daily-sync skips, Kaltura entry counts, progress while entries are stored, and completion. The configured `[Download] Timeout` value is also applied to Kaltura SDK API requests. If the sync fails or the API does not respond before that timeout, the CLI prints the error and writes the full traceback to the log file. A sync run that appears to repeat API requests should be stopped and its log checked; the sync uses the Kaltura client's all-pages method once and then processes the returned entries.
 
 The database-sync command forces `DEBUG` logging at runtime, including when an existing `config.ini` still specifies `INFO`. The generated configuration and `config.ini.example` also use `Level = DEBUG`, which includes Kaltura SDK request and retry messages. For other commands, set the value manually in an existing `config.ini`:
 
@@ -140,16 +140,9 @@ database = backup_10206
 user = backupuser10206
 password = <dbuserpassword>
 ```
-## XML Response Directory
+## Metadata XML Responses
 
-The application saves each raw XML response from the Kaltura API to the configured directory. Configure it under the `[Paths]` section:
-
-```ini
-[Paths]
-XmlDir = xml
-```
-
-Files use the API service and action plus a UTC timestamp, for example `baseEntry_list_20260918_151850_123456.xml`.
+Metadata XML response files are disabled by default. Set `[Export] SaveXmlResponses = true` to save metadata responses grouped by profile under each entry's backup directory. Raw API responses are not written to the legacy `[Paths] XmlDir` directory.
 
 The code also supports `root_user` and `root_password` for bootstrap scenarios, but the normal runtime connection uses the non-root `user` and `password` values.
 
@@ -184,11 +177,14 @@ The example config now includes a `[metadata_profiles]` section. Each profile is
 
 ```ini
 [metadata_profiles]
-4696 = Attributie, LinkNaarBron, LinkNaarLicentievoorwaarden
-4694 = VrijwaringsverklaringPortretrecht
+1236 = Attrib, SourceLink, LicLink
+1234 = Waver
+1235 = Cparty, Cnumber, Article
 ```
 
 When metadata backup is enabled, custom metadata is written to `metadata.csv` for each entry. The file includes a header line with `entry_id`, `name`, and the configured metadata field names.
+
+Metadata fields with multiple values are serialized as JSON arrays in the CSV; fields with no values are blank, and fields with one value remain plain text. Set `[Export] SaveXmlResponses = true` to also save the metadata XML payloads in a timestamped `<entryId>_YYYYMMDD_HHMM.xml` file in that entry's backup directory. The XML groups payloads under their metadata profile.
 
 You can also bootstrap it explicitly from Python:
 

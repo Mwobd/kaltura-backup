@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
@@ -225,7 +226,8 @@ class BackupLogger:
             exist_ok=True,
         )
 
-        logfile = log_directory / "kaltura_backup.log"
+        date_stamp = datetime.now().strftime("%Y%m%d")
+        logfile = log_directory / f"kaltura_backup_{date_stamp}.log"
 
         handler = TimedRotatingFileHandler(
             filename=logfile,

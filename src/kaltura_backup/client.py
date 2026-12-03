@@ -23,7 +23,6 @@ import sys
 import traceback
 import os
 import re
-from datetime import UTC, datetime
 import requests
 
 #from collections import deque
@@ -421,27 +420,19 @@ class KalturaClientManager:
             url = str(args[0] if args else kwargs.get("url", ""))
             match = re.search(r"/service/([^/]+)/action/([^/?]+)", url)
             request_name = f"{match.group(1)}_{match.group(2)}" if match else "kaltura_request"
-            self._save_xml_response(request_name, payload)
+            self._handle_xml_response(request_name, payload)
             return payload
 
         client.doHttpRequest = do_http_request
 
-    def _save_xml_response(self, request_name: str, payload: Any) -> None:
+    def _handle_xml_response(self, request_name: str, payload: Any) -> None:
+        if self._xml_response_handler is None:
+            return
+
         try:
-            xml_dir = self._configuration.paths.xml_dir
-            xml_dir.mkdir(parents=True, exist_ok=True)
-            safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", request_name).strip("._") or "kaltura_request"
-            timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
-            path = xml_dir / f"{safe_name}_{timestamp}.xml"
-            if isinstance(payload, bytes):
-                path.write_bytes(payload)
-            else:
-                path.write_text(str(payload), encoding="utf-8")
-            self._logger.debug(EventId.API_ERROR, f"Saved raw XML response to {path}")
-            if self._xml_response_handler is not None:
-                self._xml_response_handler(request_name, payload)
+            self._xml_response_handler(request_name, payload)
         except Exception as exc:
-            self._logger.warning(EventId.WARNING, f"Could not save raw XML response: {exc}")
+            self._logger.warning(EventId.WARNING, f"Could not process raw XML response: {exc}")
 
     # ------------------------------------------------------------------
 

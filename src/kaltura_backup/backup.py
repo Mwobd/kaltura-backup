@@ -80,8 +80,8 @@ def _normalize_xml_tag(tag: str) -> str:
     return "".join(ch for ch in name if ch.isalnum() or ch in {"_", "-"}).lower()
 
 
-def _find_xml_value(root: ElementTree.Element, field_name: str) -> str:
-    """Search XML metadata for a field, ignoring attribute naming differences."""
+def _find_xml_values(root: ElementTree.Element, field_name: str) -> list[str]:
+    """Search XML metadata for all values of a field."""
 
     normalized = _normalize_xml_tag(field_name)
     candidates = {
@@ -90,18 +90,24 @@ def _find_xml_value(root: ElementTree.Element, field_name: str) -> str:
         normalized.replace("_", ""),
     }
 
-    for element in root.iter():
-        tag_name = _normalize_xml_tag(element.tag)
-        if tag_name in candidates and element.text and element.text.strip():
-            return element.text.strip()
+    exact_values = [
+        element.text.strip()
+        for element in root.iter()
+        if _normalize_xml_tag(element.tag) in candidates
+        and element.text
+        and element.text.strip()
+    ]
+    if exact_values:
+        return exact_values
 
-    for element in root.iter():
-        tag_name = _normalize_xml_tag(element.tag)
-        if normalized in tag_name or tag_name in normalized:
-            if element.text and element.text.strip():
-                return element.text.strip()
-
-    return ""
+    return [
+        element.text.strip()
+        for element in root.iter()
+        if (tag_name := _normalize_xml_tag(element.tag))
+        and (normalized in tag_name or tag_name in normalized)
+        and element.text
+        and element.text.strip()
+    ]
 
 
 def _resolve_download_filename(response: Any, fallback_name: str, request_url: str | None = None) -> str:
@@ -480,8 +486,11 @@ class BackupManager:
             else:
                 self._record_artifact(entry.entry_id, "Media files", "skipped")
 
-        if self._configuration.export.save_metadata and not self._is_image_entry(entry):
-            self._record_artifact(entry.entry_id, "Metadata")
+        if (
+            self._configuration.export.save_metadata or self._configuration.export.save_xml_responses
+        ) and not self._is_image_entry(entry):
+            if self._configuration.export.save_metadata:
+                self._record_artifact(entry.entry_id, "Metadata")
             profile_fields = self._configuration.metadata.profile_fields
             field_names: list[str] = []
             seen_fields: set[str] = set()
@@ -492,67 +501,83 @@ class BackupManager:
                         seen_fields.add(field_name)
                         field_names.append(field_name)
 
-            metadata_path = backup_dir / "metadata.csv"
-            with metadata_path.open("w", encoding="utf-8", newline="") as metadata_file:
-                writer = csv.DictWriter(
-                    metadata_file,
-                    fieldnames=["entry_id", "name"] + field_names,
-                )
-                writer.writeheader()
+            field_values = {field_name: [] for field_name in field_names}
+            profile_responses: dict[str, list[ElementTree.Element]] = {}
 
-                # Populate metadata values by profile and field name
-                row = {"entry_id": entry.entry_id, "name": entry.name}
-                row.update({field_name: "" for field_name in field_names})
+            for profile_id, fields in profile_fields.items():
+                try:
+                    meta_objs = self._client_manager.list_metadata_objects(entry.entry_id, profile_id)
+                except Exception as exc:
+                    self._logger.warning(
+                        EventId.WARNING,
+                        f"Could not list metadata for entry {entry.entry_id}, profile {profile_id}: {exc}",
+                    )
+                    meta_objs = []
 
-                for profile_id, fields in profile_fields.items():
-                    try:
-                        meta_objs = self._client_manager.list_metadata_objects(entry.entry_id, profile_id)
-                    except Exception as exc:
-                        self._logger.warning(
-                            EventId.WARNING,
-                            f"Could not list metadata for entry {entry.entry_id}, profile {profile_id}: {exc}",
-                        )
-                        meta_objs = []
-
-                    for meta in meta_objs:
-                        # determine metadata id getter
-                        meta_id = _read_value(meta, "id")
-
+                for meta in meta_objs:
+                    meta_id = _read_value(meta, "id")
+                    xml = _read_value(meta, "xml")
+                    if not xml:
                         if not meta_id:
                             continue
-
-                        xml = _read_value(meta, "xml")
-                        if not xml:
-                            try:
-                                xml = self._client_manager.get_metadata_xml(meta_id)
-                            except Exception as exc:
-                                self._logger.warning(
-                                    EventId.WARNING,
-                                    f"Could not fetch metadata XML {meta_id} for entry {entry.entry_id}: {exc}",
-                                )
-                                continue
-
                         try:
-                            root = ElementTree.fromstring(xml)
+                            xml = self._client_manager.get_metadata_xml(meta_id)
                         except Exception as exc:
                             self._logger.warning(
                                 EventId.WARNING,
-                                f"Could not parse metadata XML {meta_id} for entry {entry.entry_id}: {exc}",
+                                f"Could not fetch metadata XML {meta_id} for entry {entry.entry_id}: {exc}",
                             )
                             continue
 
-                        for field_name in fields:
-                            if row.get(field_name):
-                                continue
-                            value = _find_xml_value(root, field_name)
-                            if value:
-                                row[field_name] = value
+                    try:
+                        root = ElementTree.fromstring(xml)
+                    except Exception as exc:
+                        self._logger.warning(
+                            EventId.WARNING,
+                            f"Could not parse metadata XML {meta_id} for entry {entry.entry_id}: {exc}",
+                        )
+                        continue
 
-                writer.writerow(row)
+                    profile_responses.setdefault(str(profile_id), []).append(root)
+                    for field_name in fields:
+                        field_values[field_name].extend(_find_xml_values(root, field_name))
 
-            entry.downloads.mark_completed(ArtifactType.METADATA)
-            self._state_manager.increment_statistic("metadata_written")
-            self._record_artifact(entry.entry_id, "Metadata", "downloaded")
+            if self._configuration.export.save_metadata:
+                row = {"entry_id": entry.entry_id, "name": entry.name}
+                for field_name, values in field_values.items():
+                    if len(values) > 1:
+                        row[field_name] = json.dumps(values, ensure_ascii=False)
+                    elif values:
+                        row[field_name] = values[0]
+                    else:
+                        row[field_name] = ""
+
+                metadata_path = backup_dir / "metadata.csv"
+                with metadata_path.open("w", encoding="utf-8", newline="") as metadata_file:
+                    writer = csv.DictWriter(
+                        metadata_file,
+                        fieldnames=["entry_id", "name"] + field_names,
+                    )
+                    writer.writeheader()
+                    writer.writerow(row)
+
+                entry.downloads.mark_completed(ArtifactType.METADATA)
+                self._state_manager.increment_statistic("metadata_written")
+                self._record_artifact(entry.entry_id, "Metadata", "downloaded")
+
+            if self._configuration.export.save_xml_responses and profile_responses:
+                response_root = ElementTree.Element("metadataResponses")
+                for profile_id, responses in profile_responses.items():
+                    profile_element = ElementTree.SubElement(response_root, "profile", id=profile_id)
+                    profile_element.extend(responses)
+
+                timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M")
+                response_path = backup_dir / f"{entry.entry_id}_{timestamp}.xml"
+                ElementTree.ElementTree(response_root).write(
+                    response_path,
+                    encoding="utf-8",
+                    xml_declaration=True,
+                )
 
         if self._configuration.export.save_captions:
             self._record_artifact(entry.entry_id, "Captions")
@@ -1009,7 +1034,8 @@ class BackupManager:
     def _write_report(self, entries: list[BackupEntry]) -> None:
         report_dir = self._configuration.paths.report_dir
         report_dir.mkdir(parents=True, exist_ok=True)
-        report_path = report_dir / "backup_report.json"
+        date_stamp = datetime.now(UTC).strftime("%Y%m%d")
+        report_path = report_dir / f"backup_report_{date_stamp}.json"
 
         report_payload = {
             "completed": sum(1 for entry in entries if entry.status is BackupStatus.COMPLETED),

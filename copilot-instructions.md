@@ -16,6 +16,7 @@
 - Log sensitive values such as KS only in file-only modes and only when explicitly requested.
 - When fixing bugs, reproduce with a focused test first and validate the relevant subset before finishing.
 - Preserve state/statistics consistency when entries are skipped or failed.
+- Update README.md, reqquirements.txt and copilot-instructions.md when adding new features or changing behavior.
 
 ## Project purpose
 
@@ -104,6 +105,8 @@ Important responsibilities:
 - process one entry at a time
 - fetch the Kaltura entry
 - download media, metadata, captions, thumbnails, attachments
+- Serialize metadata fields with multiple values as JSON arrays and fields with no values as blank strings. Preserve single-value plain-text behavior.
+- When `[export] save_xml_responses = true`, write `<entryId>_YYYYMMDD_HHMM.xml` files under `backupdir\entryId`, grouping response XML payloads by metadata profile.
 - track retry state
 - mark entries as completed, failed, or skipped
 

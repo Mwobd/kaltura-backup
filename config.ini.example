@@ -90,6 +90,9 @@ SaveThumbnails = false
 ; Download and save entry attachments (required)
 SaveAttachments = false
 
+; Save raw xml response (for troubleshooting only)
+save_xml_responses = false
+
 [mysql]
 host = localhost
 database = backup_123

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -299,6 +300,90 @@ def test_backup_metadata_uses_xml_on_listed_metadata_object(tmp_path: Path) -> N
     with (backup_dir / "metadata.csv").open(encoding="utf-8", newline="") as metadata_file:
         row = next(csv.DictReader(metadata_file))
     assert row["Attributie"] == "Example value"
+
+
+def test_backup_metadata_serializes_multiple_values_and_groups_saved_xml_by_profile(tmp_path: Path) -> None:
+    base_configuration = _make_configuration(tmp_path)
+    configuration = Configuration(
+        connection=base_configuration.connection,
+        paths=base_configuration.paths,
+        download=base_configuration.download,
+        export=replace(base_configuration.export, save_xml_responses=True),
+        metadata=MetadataConfig(
+            profile_fields={"profile-1": ("Multi", "Single", "Empty"), "profile-2": ("Multi",)}
+        ),
+        logging=base_configuration.logging,
+    )
+
+    class MetadataClient(DummyClientManager):
+        def list_metadata_objects(self, _entry_id, profile_id):
+            payloads = {
+                "profile-1": (
+                    "<metadata><Multi>first</Multi><Multi>second</Multi>"
+                    "<Single>plain text</Single><Empty /></metadata>",
+                ),
+                "profile-2": ("<metadata><Multi>third</Multi></metadata>",),
+            }
+            return [
+                SimpleNamespace(id=f"{profile_id}-{index}", xml=xml)
+                for index, xml in enumerate(payloads[profile_id])
+            ]
+
+    manager = BackupManager(
+        configuration=configuration,
+        state_manager=StateManager(configuration),
+        client_manager=MetadataClient(),
+        logger=initialize_logger(configuration),
+    )
+    entry = BackupEntry("entry-xml", "metadata demo", updated_at=1, created_at=1, media_type="video")
+    backup_dir = configuration.paths.backup_dir / entry.entry_id
+    backup_dir.mkdir(parents=True)
+    (backup_dir / "media.mp4").write_bytes(b"cached-media" * 200)
+
+    manager._download_entry(entry, {})
+
+    with (backup_dir / "metadata.csv").open(encoding="utf-8", newline="") as metadata_file:
+        row = next(csv.DictReader(metadata_file))
+    assert row["Multi"] == '["first", "second", "third"]'
+    assert row["Single"] == "plain text"
+    assert row["Empty"] == ""
+
+    response_files = list(backup_dir.glob("entry-xml_????????_????.xml"))
+    assert len(response_files) == 1
+    response_root = ElementTree.parse(response_files[0]).getroot()
+    assert [profile.get("id") for profile in response_root.findall("profile")] == [
+        "profile-1",
+        "profile-2",
+    ]
+    assert [element.text for element in response_root.findall("./profile/metadata/Multi")] == [
+        "first",
+        "second",
+        "third",
+    ]
+
+    xml_only_configuration = Configuration(
+        connection=base_configuration.connection,
+        paths=base_configuration.paths,
+        download=base_configuration.download,
+        export=replace(base_configuration.export, save_metadata=False, save_xml_responses=True),
+        metadata=MetadataConfig(profile_fields={"profile-1": ("Multi",)}),
+        logging=base_configuration.logging,
+    )
+    xml_only_manager = BackupManager(
+        configuration=xml_only_configuration,
+        state_manager=StateManager(xml_only_configuration),
+        client_manager=MetadataClient(),
+        logger=initialize_logger(xml_only_configuration),
+    )
+    xml_only_entry = BackupEntry("entry-xml-only", "metadata demo", updated_at=1, created_at=1)
+    xml_only_dir = xml_only_configuration.paths.backup_dir / xml_only_entry.entry_id
+    xml_only_dir.mkdir(parents=True)
+    (xml_only_dir / "media.mp4").write_bytes(b"cached-media" * 200)
+
+    xml_only_manager._download_entry(xml_only_entry, {})
+
+    assert not (xml_only_dir / "metadata.csv").exists()
+    assert list(xml_only_dir.glob("entry-xml-only_????????_????.xml"))
 
 
 def test_backup_manager_uses_database_entry_ids(tmp_path: Path) -> None:

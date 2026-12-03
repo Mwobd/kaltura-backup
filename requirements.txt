@@ -2,5 +2,8 @@ lxml
 requests
 mysql-connector-python
 # Kaltura official Python API client (installs from GitHub)
-git+https://github.com/kaltura/KalturaGeneratedAPIClientsPython.git
+#git+https://github.com/kaltura/KalturaGeneratedAPIClientsPython.git
+
+# Kaltura official Python API client
+KalturaApiClient
 
